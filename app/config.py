@@ -36,7 +36,6 @@ class Settings(BaseSettings):
     jwt_secret: str = "dev-insecure-secret-key-please-change-in-env-32bytes"
     jwt_expire_hours: int = 24
 
-    dry_run: bool = True
     send_delay_seconds: float = 2.5
     resume_dir: str = "data/resumes"
 

@@ -5,6 +5,7 @@ from pymongo import ASCENDING, MongoClient, ReturnDocument
 from pymongo.database import Database
 from pymongo.errors import PyMongoError
 
+from app.auth import hash_password
 from app.config import settings
 
 
@@ -152,8 +153,23 @@ def init_db(db: Database | None = None) -> None:
     target_db.email_destinations.create_index([("key", ASCENDING)], unique=True)
     target_db.job_sources.create_index([("id", ASCENDING)], unique=True)
     target_db.job_sources.create_index([("key", ASCENDING)], unique=True)
+    target_db.admins.create_index([("id", ASCENDING)], unique=True)
+    target_db.admins.create_index([("username", ASCENDING)], unique=True)
 
     now = utc_now_iso()
+
+    # Seed initial admin user with salted PBKDF2-SHA256 password hash if empty
+    if target_db.admins.count_documents({}) == 0:
+        target_db.admins.insert_one(
+            {
+                "id": next_sequence(target_db, "admins"),
+                "username": settings.admin_username.strip() or "admin",
+                "password_hash": hash_password(settings.admin_password),
+                "role": "admin",
+                "created_at": now,
+                "updated_at": now,
+            }
+        )
 
     # Seed email destinations if empty
     if target_db.email_destinations.count_documents({}) == 0:
@@ -229,7 +245,7 @@ def init_db(db: Database | None = None) -> None:
         "sender_name": settings.sender_name,
         "gemini_api_key": settings.gemini_api_key,
         "gemini_model": settings.gemini_model,
-        "dry_run": "true" if settings.dry_run else "false",
+        "dry_run": "true",
         "send_delay_seconds": str(settings.send_delay_seconds),
         "resume_url": "",
     }

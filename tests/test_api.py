@@ -16,11 +16,9 @@ def client(tmp_path: Path):
     mock_db = mock_client["test_email_automation"]
 
     old_resume_dir = settings.resume_dir
-    old_dry_run = settings.dry_run
     old_delay = settings.send_delay_seconds
 
     settings.resume_dir = str(tmp_path / "resumes")
-    settings.dry_run = True
     settings.send_delay_seconds = 0.0
 
     set_db_override(mock_db)
@@ -32,7 +30,6 @@ def client(tmp_path: Path):
     set_db_override(None)
     mock_client.close()
     settings.resume_dir = old_resume_dir
-    settings.dry_run = old_dry_run
     settings.send_delay_seconds = old_delay
 
 
@@ -531,3 +528,40 @@ def test_resend_history_item(client: TestClient):
     assert resend_resp.status_code == 200
     assert resend_resp.json()["ok"] is True
     assert resend_resp.json()["application"]["status"] == "sent"
+
+
+def test_admin_stored_hashed_in_db_and_change_password(client: TestClient):
+    from app.database import get_db
+
+    db = get_db()
+    admin_doc = db.admins.find_one({"username": settings.admin_username})
+    assert admin_doc is not None
+    assert admin_doc["password_hash"].startswith("pbkdf2_sha256$")
+    assert settings.admin_password not in admin_doc["password_hash"]
+
+    headers = get_admin_headers(client)
+    chg = client.post(
+        "/api/auth/change-password",
+        headers=headers,
+        json={
+            "current_password": settings.admin_password,
+            "new_password": "new-strong-password",
+        },
+    )
+    assert chg.status_code == 200
+
+    # Old password fails, new password succeeds
+    assert (
+        client.post(
+            "/api/auth/login",
+            json={"username": settings.admin_username, "password": settings.admin_password},
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post(
+            "/api/auth/login",
+            json={"username": settings.admin_username, "password": "new-strong-password"},
+        ).status_code
+        == 200
+    )

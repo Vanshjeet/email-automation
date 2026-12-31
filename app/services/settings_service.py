@@ -13,7 +13,7 @@ def get_settings_map(db: Database) -> dict[str, str]:
         "sender_name": data.get("sender_name") or settings.sender_name,
         "gemini_api_key": data.get("gemini_api_key") or settings.gemini_api_key,
         "gemini_model": data.get("gemini_model") or settings.gemini_model,
-        "dry_run": data.get("dry_run") or ("true" if settings.dry_run else "false"),
+        "dry_run": data.get("dry_run") or "true",
         "send_delay_seconds": data.get("send_delay_seconds") or str(settings.send_delay_seconds),
         "resume_url": data.get("resume_url", ""),
     }
