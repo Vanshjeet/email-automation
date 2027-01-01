@@ -1,5 +1,7 @@
 import base64
 from email.message import EmailMessage
+import html
+import re
 import smtplib
 import socket
 import httpx
@@ -36,6 +38,28 @@ class _IPv4SMTP_SSL(smtplib.SMTP_SSL):
     def _get_socket(self, host: str, port: int, timeout: float) -> socket.socket:
         sock = _connect_ipv4_socket(host, port, timeout)
         return self.context.wrap_socket(sock, server_hostname=self._host)
+
+
+def _plain_text_to_html(body: str) -> str:
+    """Convert plain-text email body into responsive HTML paragraphs that wrap to any device width."""
+    normalized = body.replace("\r\n", "\n").replace("\r", "\n").strip()
+    paragraphs = re.split(r"\n{2,}", normalized)
+    html_parts: list[str] = []
+    for para in paragraphs:
+        escaped = html.escape(para.strip())
+        # Preserve intentional single line breaks (e.g. signatures, Job ID / Job Title)
+        escaped = escaped.replace("\n", "<br>\n")
+        html_parts.append(
+            f'<p style="margin:0 0 14px 0;line-height:1.55;">{escaped}</p>'
+        )
+    inner = "\n".join(html_parts)
+    return (
+        '<!DOCTYPE html><html><body style="margin:0;padding:0;'
+        'font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Arial,sans-serif;'
+        'font-size:14px;color:#111827;">'
+        f"{inner}"
+        "</body></html>"
+    )
 
 
 def fetch_gmail_access_token(
@@ -153,6 +177,7 @@ def send_single_email(
     msg["To"] = to_email.strip()
     msg["Subject"] = subject
     msg.set_content(body)
+    msg.add_alternative(_plain_text_to_html(body), subtype="html")
 
     if attachment is not None:
         pdf_bytes, filename = attachment
