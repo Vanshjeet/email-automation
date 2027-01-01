@@ -6,8 +6,34 @@ import mongomock
 import pytest
 
 from app.config import settings
-from app.database import init_db, set_db_override
+from app.database import init_db, next_sequence, set_db_override, utc_now_iso
 from app.main import app
+
+
+def _seed_test_fixtures(db) -> None:
+    now = utc_now_iso()
+    for key, label in [("hr", "HR / Recruiter"), ("employee", "Employee"), ("random_person", "Random Person")]:
+        db.email_destinations.insert_one(
+            {"id": next_sequence(db, "email_destinations"), "key": key, "label": label, "is_active": True, "created_at": now}
+        )
+    for key, label in [("linkedin", "LinkedIn"), ("not_certain", "Not Certain")]:
+        db.job_sources.insert_one(
+            {"id": next_sequence(db, "job_sources"), "key": key, "label": label, "is_active": True, "created_at": now}
+        )
+    for role in ["Software Engineer", "Backend Developer", "Frontend Developer", "Python Developer"]:
+        db.job_roles.insert_one(
+            {"id": next_sequence(db, "job_roles"), "name": role, "is_active": True, "created_at": now}
+        )
+    templates = [
+        ("HR — LinkedIn", "Application for {{job_role}} at {{company_name}}", "Hi Hiring Team at {{company_name}}, applying for {{job_role}}.", ("hr", "any", "linkedin", 20)),
+        ("HR — General", "Interest in {{job_role}} at {{company_name}}", "Hi Hiring Team at {{company_name}}, interested in {{job_role}}.", ("hr", "any", "any", 10)),
+        ("Employee — LinkedIn", "Question about {{job_role}} at {{company_name}}", "Hi there at {{company_name}}, regarding {{job_role}}.", ("employee", "any", "linkedin", 20)),
+        ("Employee — General", "Reaching out about {{job_role}} at {{company_name}}", "Hi there at {{company_name}}, exploring {{job_role}}.", ("employee", "any", "any", 10)),
+    ]
+    for name, subj, body, (dest, role, source, priority) in templates:
+        tmpl_id = next_sequence(db, "templates")
+        db.templates.insert_one({"id": tmpl_id, "name": name, "subject_template": subj, "body_template": body, "created_at": now, "updated_at": now})
+        db.template_rules.insert_one({"id": next_sequence(db, "template_rules"), "email_destination": dest, "job_role": role, "job_source": source, "template_id": tmpl_id, "priority": priority, "created_at": now})
 
 
 @pytest.fixture()
@@ -23,6 +49,7 @@ def client(tmp_path: Path):
 
     set_db_override(mock_db)
     init_db(mock_db)
+    _seed_test_fixtures(mock_db)
 
     with TestClient(app) as tc:
         yield tc
@@ -565,3 +592,68 @@ def test_admin_stored_hashed_in_db_and_change_password(client: TestClient):
         ).status_code
         == 200
     )
+
+
+def test_batches_history_filtering_and_delete_sent_email(client: TestClient):
+    r1 = client.post(
+        "/api/applications",
+        json={
+            "email": "jobs@vercel.com",
+            "provide_company_name": True,
+            "company_name": "Vercel",
+            "job_role": "Frontend Developer",
+            "job_source": "linkedin",
+            "email_destination": "hr",
+        },
+    )
+    r2 = client.post(
+        "/api/applications",
+        json={
+            "email": "unknown@gmail.com",
+            "provide_company_name": False,
+            "company_name": "",
+            "job_role": "Backend Developer",
+            "job_source": "not_certain",
+            "email_destination": "employee",
+        },
+    )
+    id1 = r1.json()["id"]
+    id2 = r2.json()["id"]
+
+    # Send batch 1: id1 approved (dry-run), id2 flagged
+    b1 = client.post(
+        "/api/applications/send-batch",
+        json={
+            "decisions": [
+                {"id": id1, "action": "approve", "company_name": "Vercel"},
+                {"id": id2, "action": "flag", "company_name": ""},
+            ]
+        },
+    )
+    assert b1.status_code == 200
+    b1_data = b1.json()
+    assert b1_data["batch_id"] is not None
+    assert b1_data["sent_count"] == 1
+    assert b1_data["flagged_count"] == 1
+
+    # List all batches
+    all_batches = client.get("/api/batches").json()
+    assert len(all_batches) == 1
+    assert all_batches[0]["id"] == b1_data["batch_id"]
+    assert all_batches[0]["total_count"] == 2
+    assert len(all_batches[0]["items"]) == 2
+
+    # Filter by mode & outcome & search
+    assert len(client.get("/api/batches?mode=dry_run").json()) == 1
+    assert len(client.get("/api/batches?mode=live").json()) == 0
+    assert len(client.get("/api/batches?outcome=has_flagged").json()) == 1
+    assert len(client.get("/api/batches?outcome=all_sent").json()) == 0
+    assert len(client.get("/api/batches?search=vercel").json()) == 1
+    assert len(client.get("/api/batches?search=nonexistent").json()) == 0
+
+    # Delete the sent email and verify it's removed from applications
+    del_resp = client.delete(f"/api/applications/{id1}")
+    assert del_resp.status_code == 204
+    remaining_ids = [a["id"] for a in client.get("/api/applications").json()]
+    assert id1 not in remaining_ids
+    assert id2 in remaining_ids

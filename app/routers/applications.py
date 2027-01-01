@@ -9,6 +9,8 @@ from app.schemas import (
     ApplicationCreate,
     ApplicationOut,
     ApplicationUpdate,
+    BatchItemOut,
+    BatchOut,
     BatchSendRequest,
     BatchSendResponse,
     BatchSendResultItem,
@@ -25,6 +27,7 @@ from app.services.template_service import (
 )
 
 router = APIRouter(prefix="/api/applications", tags=["applications"])
+batches_router = APIRouter(prefix="/api/batches", tags=["batches"])
 
 
 def _doc_to_application_out(db: Database, doc: dict) -> ApplicationOut:
@@ -446,6 +449,7 @@ def send_batch(payload: BatchSendRequest) -> BatchSendResponse:
     failed_count = 0
     flagged_count = 0
     results: list[BatchSendResultItem] = []
+    batch_items: list[dict] = []
 
     approve_indices = [
         idx for idx, d in enumerate(payload.decisions) if d.action == "approve"
@@ -483,6 +487,19 @@ def send_batch(payload: BatchSendRequest) -> BatchSendResponse:
                     company_name=edited_company,
                     status="flagged",
                 )
+            )
+            batch_items.append(
+                {
+                    "id": int(doc["id"]),
+                    "email": doc["email"],
+                    "company_name": edited_company,
+                    "job_role": doc.get("job_role", ""),
+                    "email_destination": doc.get("email_destination", ""),
+                    "job_source": doc.get("job_source", ""),
+                    "template_name": "",
+                    "status": "flagged",
+                    "error_message": "",
+                }
             )
             continue
 
@@ -523,14 +540,28 @@ def send_batch(payload: BatchSendRequest) -> BatchSendResponse:
                 },
             )
             flagged_count += 1
+            err_msg = "No matching template rule — scheduled for next batch"
             results.append(
                 BatchSendResultItem(
                     id=int(doc["id"]),
                     email=doc["email"],
                     company_name=edited_company,
                     status="flagged",
-                    error_message="No matching template rule — scheduled for next batch",
+                    error_message=err_msg,
                 )
+            )
+            batch_items.append(
+                {
+                    "id": int(doc["id"]),
+                    "email": doc["email"],
+                    "company_name": edited_company,
+                    "job_role": doc.get("job_role", ""),
+                    "email_destination": doc.get("email_destination", ""),
+                    "job_source": doc.get("job_source", ""),
+                    "template_name": "",
+                    "status": "flagged",
+                    "error_message": err_msg,
+                }
             )
             continue
 
@@ -597,6 +628,19 @@ def send_batch(payload: BatchSendRequest) -> BatchSendResponse:
                     status="sent",
                 )
             )
+            batch_items.append(
+                {
+                    "id": int(doc["id"]),
+                    "email": doc["email"],
+                    "company_name": edited_company,
+                    "job_role": doc.get("job_role", ""),
+                    "email_destination": doc.get("email_destination", ""),
+                    "job_source": doc.get("job_source", ""),
+                    "template_name": tmpl.get("name", ""),
+                    "status": "sent",
+                    "error_message": "",
+                }
+            )
         else:
             db.applications.update_one(
                 {"id": doc["id"]},
@@ -618,14 +662,115 @@ def send_batch(payload: BatchSendRequest) -> BatchSendResponse:
                     error_message=err,
                 )
             )
+            batch_items.append(
+                {
+                    "id": int(doc["id"]),
+                    "email": doc["email"],
+                    "company_name": edited_company,
+                    "job_role": doc.get("job_role", ""),
+                    "email_destination": doc.get("email_destination", ""),
+                    "job_source": doc.get("job_source", ""),
+                    "template_name": tmpl.get("name", ""),
+                    "status": "failed",
+                    "error_message": err,
+                }
+            )
 
         if not dry_run and delay_seconds > 0 and idx < last_approve_idx:
             time.sleep(min(delay_seconds, 10.0))
 
+    batch_id: int | None = None
+    if batch_items:
+        batch_id = next_sequence(db, "batches")
+        db.batches.insert_one(
+            {
+                "id": batch_id,
+                "created_at": utc_now_iso(),
+                "dry_run": bool(dry_run),
+                "total_count": len(batch_items),
+                "sent_count": sent_count,
+                "failed_count": failed_count,
+                "flagged_count": flagged_count,
+                "items": batch_items,
+            }
+        )
+
     return BatchSendResponse(
+        batch_id=batch_id,
         sent_count=sent_count,
         failed_count=failed_count,
         flagged_count=flagged_count,
         dry_run=dry_run,
         results=results,
     )
+
+
+@batches_router.get("", response_model=list[BatchOut])
+def list_batches(
+    mode: str = Query(default="all"),
+    outcome: str = Query(default="all"),
+    search: str | None = Query(default=None),
+    date_from: str | None = Query(default=None),
+    date_to: str | None = Query(default=None),
+) -> list[BatchOut]:
+    db = get_db()
+    query: dict = {}
+
+    if mode == "live":
+        query["dry_run"] = False
+    elif mode == "dry_run":
+        query["dry_run"] = True
+
+    if outcome == "all_sent":
+        query["sent_count"] = {"$gt": 0}
+        query["failed_count"] = 0
+        query["flagged_count"] = 0
+    elif outcome == "has_sent":
+        query["sent_count"] = {"$gt": 0}
+    elif outcome == "has_failed":
+        query["failed_count"] = {"$gt": 0}
+    elif outcome == "has_flagged":
+        query["flagged_count"] = {"$gt": 0}
+
+    docs = list(db.batches.find(query).sort("id", DESCENDING))
+
+    q_search = search.strip().lower() if search and search.strip() else ""
+    d_from = date_from.strip() if date_from and date_from.strip() else ""
+    d_to = date_to.strip() if date_to and date_to.strip() else ""
+
+    out: list[BatchOut] = []
+    for doc in docs:
+        created_at = str(doc.get("created_at", ""))
+        created_date = created_at[:10]
+        if d_from and created_date < d_from:
+            continue
+        if d_to and created_date > d_to:
+            continue
+
+        items = doc.get("items", [])
+        if q_search:
+            batch_id_str = str(doc.get("id", ""))
+            matches_batch_id = q_search == batch_id_str or q_search == f"#{batch_id_str}"
+            matches_item = any(
+                q_search in str(it.get("email", "")).lower()
+                or q_search in str(it.get("company_name", "")).lower()
+                or q_search in str(it.get("job_role", "")).lower()
+                for it in items
+            )
+            if not matches_batch_id and not matches_item:
+                continue
+
+        out.append(
+            BatchOut(
+                id=int(doc["id"]),
+                created_at=created_at,
+                dry_run=bool(doc.get("dry_run", False)),
+                total_count=int(doc.get("total_count", len(items))),
+                sent_count=int(doc.get("sent_count", 0)),
+                failed_count=int(doc.get("failed_count", 0)),
+                flagged_count=int(doc.get("flagged_count", 0)),
+                items=[BatchItemOut(**it) for it in items],
+            )
+        )
+
+    return out

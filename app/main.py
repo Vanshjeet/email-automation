@@ -38,6 +38,7 @@ app.add_middleware(
 
 app.include_router(auth.router)
 app.include_router(applications.router)
+app.include_router(applications.batches_router)
 app.include_router(admin_templates.router)
 app.include_router(roles.router)
 app.include_router(stats.router)

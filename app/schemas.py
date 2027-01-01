@@ -117,11 +117,35 @@ class BatchSendResultItem(BaseModel):
 
 
 class BatchSendResponse(BaseModel):
+    batch_id: int | None = None
     sent_count: int
     failed_count: int
     flagged_count: int
     dry_run: bool
     results: list[BatchSendResultItem]
+
+
+class BatchItemOut(BaseModel):
+    id: int
+    email: str
+    company_name: str
+    job_role: str = ""
+    email_destination: str = ""
+    job_source: str = ""
+    template_name: str = ""
+    status: Literal["sent", "failed", "flagged"]
+    error_message: str = ""
+
+
+class BatchOut(BaseModel):
+    id: int
+    created_at: str
+    dry_run: bool
+    total_count: int
+    sent_count: int
+    failed_count: int
+    flagged_count: int
+    items: list[BatchItemOut]
 
 
 class TemplateCreate(BaseModel):
