@@ -1,9 +1,39 @@
 from email.message import EmailMessage
 import smtplib
+import socket
 from pymongo.database import Database
 
 from app.services.resume_service import fetch_resume_from_url
 from app.services.settings_service import get_settings_map
+
+
+def _connect_ipv4_socket(host: str, port: int, timeout: float) -> socket.socket:
+    last_err: OSError | None = None
+    for family, socktype, proto, _, sockaddr in socket.getaddrinfo(
+        host, port, socket.AF_INET, socket.SOCK_STREAM
+    ):
+        sock = socket.socket(family, socktype, proto)
+        sock.settimeout(timeout)
+        try:
+            sock.connect(sockaddr)
+            return sock
+        except OSError as exc:
+            last_err = exc
+            sock.close()
+    if last_err is not None:
+        raise last_err
+    raise OSError(f"Could not resolve IPv4 address for {host}:{port}")
+
+
+class _IPv4SMTP(smtplib.SMTP):
+    def _get_socket(self, host: str, port: int, timeout: float) -> socket.socket:
+        return _connect_ipv4_socket(host, port, timeout)
+
+
+class _IPv4SMTP_SSL(smtplib.SMTP_SSL):
+    def _get_socket(self, host: str, port: int, timeout: float) -> socket.socket:
+        sock = _connect_ipv4_socket(host, port, timeout)
+        return self.context.wrap_socket(sock, server_hostname=self._host)
 
 
 def send_single_email(
@@ -63,16 +93,24 @@ def send_single_email(
 
     try:
         if smtp_port == 465:
-            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=20) as server:
+            with _IPv4SMTP_SSL(smtp_host, smtp_port, timeout=20) as server:
                 server.login(smtp_email, smtp_password)
                 server.send_message(msg)
         else:
-            with smtplib.SMTP(smtp_host, smtp_port, timeout=20) as server:
+            with _IPv4SMTP(smtp_host, smtp_port, timeout=20) as server:
                 server.ehlo()
                 server.starttls()
                 server.ehlo()
                 server.login(smtp_email, smtp_password)
                 server.send_message(msg)
         return True, "", False
+    except OSError as exc:
+        if getattr(exc, "errno", None) == 101:
+            return (
+                False,
+                "Network unreachable over SMTP (Render's free tier blocks outbound SMTP ports 587/465; use a paid Render plan, run backend locally, or use an HTTPS email API).",
+                False,
+            )
+        return False, str(exc), False
     except Exception as exc:
         return False, str(exc), False
