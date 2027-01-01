@@ -27,7 +27,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        "https://email-automation-frontend-rho.vercel.app",
+        "https://email-automation-frontend-flame.vercel.app",
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ],
