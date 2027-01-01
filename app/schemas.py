@@ -231,6 +231,9 @@ class SettingsOut(BaseModel):
     dry_run: bool
     send_delay_seconds: float
     resume_url: str
+    gmail_client_id: str = ""
+    has_gmail_client_secret: bool = False
+    has_gmail_refresh_token: bool = False
 
 
 class SettingsUpdate(BaseModel):
@@ -244,3 +247,6 @@ class SettingsUpdate(BaseModel):
     dry_run: bool | None = None
     send_delay_seconds: float | None = None
     resume_url: str | None = None
+    gmail_client_id: str | None = None
+    gmail_client_secret: str | None = None
+    gmail_refresh_token: str | None = None

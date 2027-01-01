@@ -16,6 +16,9 @@ def get_settings_map(db: Database) -> dict[str, str]:
         "dry_run": data.get("dry_run") or "true",
         "send_delay_seconds": data.get("send_delay_seconds") or str(settings.send_delay_seconds),
         "resume_url": data.get("resume_url", ""),
+        "gmail_client_id": data.get("gmail_client_id") or settings.gmail_client_id,
+        "gmail_client_secret": data.get("gmail_client_secret") or settings.gmail_client_secret,
+        "gmail_refresh_token": data.get("gmail_refresh_token") or settings.gmail_refresh_token,
     }
 
 
@@ -32,6 +35,9 @@ def get_public_settings(db: Database) -> dict:
         "dry_run": raw["dry_run"].lower() == "true",
         "send_delay_seconds": float(raw["send_delay_seconds"]),
         "resume_url": raw["resume_url"],
+        "gmail_client_id": raw["gmail_client_id"],
+        "has_gmail_client_secret": bool(raw["gmail_client_secret"].strip()),
+        "has_gmail_refresh_token": bool(raw["gmail_refresh_token"].strip()),
     }
 
 

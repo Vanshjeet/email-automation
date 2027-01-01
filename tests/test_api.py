@@ -657,3 +657,72 @@ def test_batches_history_filtering_and_delete_sent_email(client: TestClient):
     remaining_ids = [a["id"] for a in client.get("/api/applications").json()]
     assert id1 not in remaining_ids
     assert id2 in remaining_ids
+
+
+def test_gmail_oauth2_settings_and_https_send(client: TestClient):
+    headers = get_admin_headers(client)
+
+    upd = client.put(
+        "/api/admin/settings",
+        headers=headers,
+        json={
+            "dry_run": False,
+            "gmail_client_id": "test-client-id.apps.googleusercontent.com",
+            "gmail_client_secret": "GOCSPX-test-secret",
+            "gmail_refresh_token": "1//test-refresh-token",
+        },
+    )
+    assert upd.status_code == 200
+    cfg = upd.json()
+    assert cfg["gmail_client_id"] == "test-client-id.apps.googleusercontent.com"
+    assert cfg["has_gmail_client_secret"] is True
+    assert cfg["has_gmail_refresh_token"] is True
+    assert "gmail_client_secret" not in cfg
+    assert "gmail_refresh_token" not in cfg
+
+    r = client.post(
+        "/api/applications",
+        json={
+            "email": "hr@google.com",
+            "provide_company_name": True,
+            "company_name": "Google",
+            "job_role": "Backend Developer",
+            "job_source": "linkedin",
+            "email_destination": "hr",
+        },
+    )
+    app_id = r.json()["id"]
+
+    calls = []
+
+    class FakeResp:
+        def __init__(self, status_code: int, data: dict):
+            self.status_code = status_code
+            self._data = data
+            self.text = str(data)
+
+        def json(self):
+            return self._data
+
+    def fake_httpx_post(url: str, **kwargs):
+        calls.append((url, kwargs))
+        if "oauth2.googleapis.com/token" in url:
+            return FakeResp(200, {"access_token": "ya29.fake-access-token"})
+        if "gmail.googleapis.com/gmail/v1/users/me/messages/send" in url:
+            return FakeResp(200, {"id": "msg-123"})
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    with patch("app.services.email_service.httpx.post", side_effect=fake_httpx_post):
+        test_login = client.post("/api/admin/settings/test-smtp", headers=headers)
+        assert test_login.status_code == 200
+        assert "OAuth2" in test_login.json()["message"]
+
+        send_resp = client.post(
+            "/api/applications/send-batch",
+            json={"decisions": [{"id": app_id, "action": "approve", "company_name": "Google"}]},
+        )
+        assert send_resp.status_code == 200
+        data = send_resp.json()
+        assert data["sent_count"] == 1
+        assert data["dry_run"] is False
+        assert any("gmail.googleapis.com" in url for url, _ in calls)

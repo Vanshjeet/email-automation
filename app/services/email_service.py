@@ -1,6 +1,8 @@
+import base64
 from email.message import EmailMessage
 import smtplib
 import socket
+import httpx
 from pymongo.database import Database
 
 from app.services.resume_service import fetch_resume_from_url
@@ -36,6 +38,72 @@ class _IPv4SMTP_SSL(smtplib.SMTP_SSL):
         return self.context.wrap_socket(sock, server_hostname=self._host)
 
 
+def fetch_gmail_access_token(
+    client_id: str, client_secret: str, refresh_token: str
+) -> tuple[str | None, str]:
+    """Exchange a Gmail OAuth2 refresh token for a short-lived access token over HTTPS."""
+    try:
+        resp = httpx.post(
+            "https://oauth2.googleapis.com/token",
+            data={
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "refresh_token": refresh_token,
+                "grant_type": "refresh_token",
+            },
+            timeout=15.0,
+        )
+    except Exception as exc:
+        return None, f"Gmail OAuth token request failed: {exc}"
+
+    if resp.status_code != 200:
+        detail = resp.text[:250]
+        try:
+            data = resp.json()
+            detail = data.get("error_description") or data.get("error") or detail
+        except Exception:
+            pass
+        return None, f"Gmail OAuth token error ({resp.status_code}): {detail}"
+
+    token = resp.json().get("access_token")
+    if not token:
+        return None, "Gmail OAuth response did not include access_token"
+    return str(token), ""
+
+
+def _send_via_gmail_api(
+    client_id: str,
+    client_secret: str,
+    refresh_token: str,
+    msg: EmailMessage,
+) -> tuple[bool, str]:
+    """Send an EmailMessage using the Gmail REST API over HTTPS (port 443)."""
+    access_token, err = fetch_gmail_access_token(client_id, client_secret, refresh_token)
+    if not access_token:
+        return False, err
+
+    raw_b64 = base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii")
+    try:
+        resp = httpx.post(
+            "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+            headers={"Authorization": f"Bearer {access_token}"},
+            json={"raw": raw_b64},
+            timeout=20.0,
+        )
+    except Exception as exc:
+        return False, f"Gmail API send request failed: {exc}"
+
+    if 200 <= resp.status_code < 300:
+        return True, ""
+    detail = resp.text[:250]
+    try:
+        data = resp.json()
+        detail = data.get("error", {}).get("message") or detail
+    except Exception:
+        pass
+    return False, f"Gmail API error ({resp.status_code}): {detail}"
+
+
 def send_single_email(
     db: Database,
     *,
@@ -58,14 +126,18 @@ def send_single_email(
     smtp_port = int(runtime["smtp_port"] or 587)
     smtp_password = runtime["smtp_app_password"].strip()
     resume_url = runtime["resume_url"].strip()
+    gmail_client_id = runtime["gmail_client_id"].strip()
+    gmail_client_secret = runtime["gmail_client_secret"].strip()
+    gmail_refresh_token = runtime["gmail_refresh_token"].strip()
+    has_gmail_oauth = bool(gmail_client_id and gmail_client_secret and gmail_refresh_token)
 
     if dry_run:
         return True, "", True
 
-    if not smtp_email or not smtp_password:
+    if not has_gmail_oauth and (not smtp_email or not smtp_password):
         return (
             False,
-            "SMTP email or Gmail App Password is not configured in Admin Settings / .env",
+            "Configure Gmail OAuth2 (Client ID, Secret, Refresh Token) or SMTP credentials in Admin Settings",
             False,
         )
 
@@ -91,6 +163,12 @@ def send_single_email(
             filename=filename,
         )
 
+    if has_gmail_oauth:
+        ok, err = _send_via_gmail_api(
+            gmail_client_id, gmail_client_secret, gmail_refresh_token, msg
+        )
+        return ok, err, False
+
     try:
         if smtp_port == 465:
             with _IPv4SMTP_SSL(smtp_host, smtp_port, timeout=20) as server:
@@ -104,6 +182,12 @@ def send_single_email(
                 server.login(smtp_email, smtp_password)
                 server.send_message(msg)
         return True, "", False
+    except (TimeoutError, socket.timeout) as exc:
+        return (
+            False,
+            f"SMTP connection timed out ({smtp_host}:{smtp_port}). Note: Render's free tier blocks/drops outbound SMTP ports 587/465 — run the backend locally or use an HTTPS email API.",
+            False,
+        )
     except OSError as exc:
         if getattr(exc, "errno", None) == 101:
             return (

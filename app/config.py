@@ -28,6 +28,10 @@ class Settings(BaseSettings):
     smtp_app_password: str = ""
     sender_name: str = "Vanshjeet"
 
+    gmail_client_id: str = ""
+    gmail_client_secret: str = ""
+    gmail_refresh_token: str = ""
+
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
 

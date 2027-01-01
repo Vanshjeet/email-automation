@@ -93,6 +93,9 @@ def init_db(db: Database | None = None) -> None:
         "dry_run": "true",
         "send_delay_seconds": str(settings.send_delay_seconds),
         "resume_url": "",
+        "gmail_client_id": "",
+        "gmail_client_secret": "",
+        "gmail_refresh_token": "",
     }
     for key, value in default_settings.items():
         target_db.app_settings.update_one(

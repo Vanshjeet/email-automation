@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from app.auth import require_admin
 from app.database import get_db
 from app.schemas import SettingsOut, SettingsUpdate
+from app.services.email_service import fetch_gmail_access_token
 from app.services.resume_service import fetch_resume_from_url
 from app.services.settings_service import (
     get_public_settings,
@@ -57,6 +58,12 @@ def write_settings(
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         updates["resume_url"] = cleaned_url
+    if payload.gmail_client_id is not None:
+        updates["gmail_client_id"] = payload.gmail_client_id.strip()
+    if payload.gmail_client_secret is not None and payload.gmail_client_secret.strip():
+        updates["gmail_client_secret"] = payload.gmail_client_secret.strip()
+    if payload.gmail_refresh_token is not None and payload.gmail_refresh_token.strip():
+        updates["gmail_refresh_token"] = payload.gmail_refresh_token.strip()
 
     db = get_db()
     return SettingsOut(**update_settings_map(db, updates))
@@ -100,11 +107,25 @@ def test_smtp_connection(_: str = Depends(require_admin)) -> dict:
     smtp_password = runtime["smtp_app_password"].strip()
     smtp_host = runtime["smtp_host"].strip() or "smtp.gmail.com"
     smtp_port = int(runtime["smtp_port"] or 587)
+    gmail_client_id = runtime["gmail_client_id"].strip()
+    gmail_client_secret = runtime["gmail_client_secret"].strip()
+    gmail_refresh_token = runtime["gmail_refresh_token"].strip()
+
+    if gmail_client_id and gmail_client_secret and gmail_refresh_token:
+        token, err = fetch_gmail_access_token(
+            gmail_client_id, gmail_client_secret, gmail_refresh_token
+        )
+        if not token:
+            raise HTTPException(status_code=400, detail=err)
+        return {
+            "ok": True,
+            "message": f"Gmail OAuth2 verified over HTTPS (sending as {smtp_email or 'authorized account'})",
+        }
 
     if not smtp_email or not smtp_password:
         raise HTTPException(
             status_code=400,
-            detail="SMTP email or Gmail App Password is missing",
+            detail="Configure Gmail OAuth2 credentials or SMTP email + App Password first",
         )
 
     try:
